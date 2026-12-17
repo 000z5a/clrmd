@@ -62,7 +62,8 @@ namespace Microsoft.Diagnostics.Runtime.MacOS
             _stream = stream;
             _leaveOpen = leaveOpen;
 
-            Dictionary<ulong, uint> threadIds = new();
+            // Maps a stack pointer to the ids of the threads that have it, in the order they are listed.
+            Dictionary<ulong, Queue<uint>> threadIds = new();
             List<thread_state_t> contexts = new();
             List<MachOSegment> segments = new((int)_header.NumberCommands);
             Span<byte> stateBuffer = stackalloc byte[1024];
@@ -111,7 +112,10 @@ namespace Microsoft.Diagnostics.Runtime.MacOS
                                 for (int j = 0; j < threadInfo.NumberThreadEntries; j++)
                                 {
                                     SpecialThreadInfoEntry threadEntry = Read<SpecialThreadInfoEntry>(stream);
-                                    threadIds[threadEntry.StackPointer] = threadEntry.ThreadId;
+                                    if (!threadIds.TryGetValue(threadEntry.StackPointer, out Queue<uint>? ids))
+                                        threadIds.Add(threadEntry.StackPointer, ids = new Queue<uint>());
+
+                                    ids.Enqueue(threadEntry.ThreadId);
                                 }
                             }
                         }
@@ -211,9 +215,12 @@ namespace Microsoft.Diagnostics.Runtime.MacOS
                         esp = contexts[i].arm.__sp;
                         break;
                 }
-                if (threadIds.TryGetValue(esp, out uint threadId))
+
+                // createdump lists thread ids and thread states in the same order, so threads that share a
+                // stack pointer (it is 0 when their state could not be read) are paired in that order.
+                if (threadIds.TryGetValue(esp, out Queue<uint>? ids) && ids.Count > 0)
                 {
-                    threadContexts.Add(threadId, contexts[i]);
+                    threadContexts.Add(ids.Dequeue(), contexts[i]);
                 }
                 else
                 {
